@@ -60,6 +60,7 @@ async def start_download(request):
         save_path = json_data.get("save_path")  # e.g., "checkpoints" or "loras"
         filename = json_data.get("filename")    # e.g., "model.safetensors" or "subfolder/model.safetensors"
         override = json_data.get("override", False)  # Allow file override if True
+        resume = json_data.get("resume", False)  # Resume incomplete download if True
 
         if not url or not save_path or not filename:
             return web.json_response(
@@ -122,8 +123,13 @@ async def start_download(request):
             )
 
         # Check if file already exists
+        resume_from = 0
         if os.path.exists(output_path):
-            if not override:
+            if resume:
+                # Resume: keep the existing file and download from where it left off
+                resume_from = os.path.getsize(output_path)
+                logging.info(f"[ComfyUI-Downloader] Resuming download from {resume_from} bytes: {output_path}")
+            elif not override:
                 # Request confirmation from user
                 return web.json_response({
                     "confirm_override": True,
@@ -161,7 +167,8 @@ async def start_download(request):
         download_queue.append({
             "download_id": download_id,
             "url": url,
-            "output_path": output_path
+            "output_path": output_path,
+            "resume_from": resume_from
         })
 
         # Process queue (will start download if slot available)
@@ -199,6 +206,7 @@ async def process_download_queue():
     download_id = download_item["download_id"]
     url = download_item["url"]
     output_path = download_item["output_path"]
+    resume_from = download_item.get("resume_from", 0)
 
     # Set status to downloading
     active_downloads[download_id]["status"] = "downloading"
@@ -216,7 +224,7 @@ async def process_download_queue():
     })
 
     # Start download task
-    current_download_task = asyncio.create_task(download_file(url, output_path, download_id))
+    current_download_task = asyncio.create_task(download_file(url, output_path, download_id, resume_from))
 
     # Add completion callback to process next in queue
     current_download_task.add_done_callback(lambda t: on_download_complete(download_id))
@@ -255,11 +263,11 @@ async def download_chunk(session, url, start, end, output_path, chunk_index, dow
         return None
 
 
-async def download_file(url, output_path, download_id):
+async def download_file(url, output_path, download_id, resume_from=0):
     """Download file with multi-connection support and progress tracking"""
     import aiohttp
 
-    logging.info(f"[ComfyUI-Downloader] Download {download_id} using {NUM_CONNECTIONS} connections")
+    logging.info(f"[ComfyUI-Downloader] Download {download_id} using {NUM_CONNECTIONS} connections (resume_from={resume_from})")
 
     try:
         # Initialize control for this download
@@ -314,42 +322,73 @@ async def download_file(url, output_path, download_id):
 
             logging.info(f"[ComfyUI-Downloader] File size for {download_id}: {total_size} bytes, supports range: {supports_range}")
 
-            # Create file with full size
-            with open(output_path, 'wb') as f:
-                f.seek(total_size - 1)
-                f.write(b'\0')
+            # Handle resume vs fresh download
+            if resume_from > 0 and resume_from < total_size and supports_range:
+                # Resume: download only the remaining bytes
+                logging.info(f"[ComfyUI-Downloader] Resuming from {resume_from}/{total_size} bytes for {download_id}")
+                active_downloads[download_id]["total"] = total_size
+                active_downloads[download_id]["downloaded"] = resume_from
+                download_control[download_id]["total_downloaded"] = resume_from
 
-            active_downloads[download_id]["total"] = total_size
-            active_downloads[download_id]["downloaded"] = 0
+                remaining = total_size - resume_from
 
-            # Use multi-connection download if server supports range requests
-            if supports_range and total_size > CHUNK_SIZE:
-                logging.info(f"[ComfyUI-Downloader] Using {NUM_CONNECTIONS} connections for {download_id}")
+                if remaining > CHUNK_SIZE:
+                    # Multi-connection resume for remaining bytes
+                    chunk_size = remaining // NUM_CONNECTIONS
+                    tasks = []
 
-                # Calculate chunk ranges
-                chunk_size = total_size // NUM_CONNECTIONS
-                tasks = []
+                    for i in range(NUM_CONNECTIONS):
+                        start = resume_from + i * chunk_size
+                        end = resume_from + (i + 1) * chunk_size - 1 if i < NUM_CONNECTIONS - 1 else total_size - 1
 
-                for i in range(NUM_CONNECTIONS):
-                    start = i * chunk_size
-                    end = start + chunk_size - 1 if i < NUM_CONNECTIONS - 1 else total_size - 1
+                        tasks.append(download_chunk_with_progress(
+                            session, url, start, end, output_path, i, download_id, total_size
+                        ))
 
-                    tasks.append(download_chunk_with_progress(
-                        session, url, start, end, output_path, i, download_id, total_size
-                    ))
-
-                # Download all chunks in parallel
-                results = await asyncio.gather(*tasks, return_exceptions=True)
-
-                # Check for errors
-                for result in results:
-                    if isinstance(result, Exception):
-                        raise result
-
+                    results = await asyncio.gather(*tasks, return_exceptions=True)
+                    for result in results:
+                        if isinstance(result, Exception):
+                            raise result
+                else:
+                    # Single range request for remaining bytes
+                    await download_single_connection(session, url, output_path, download_id, total_size, resume_from)
             else:
-                # Fallback to single connection download
-                logging.info(f"[ComfyUI-Downloader] Using single connection for {download_id}")
-                await download_single_connection(session, url, output_path, download_id, total_size)
+                # Fresh download: create file with full size
+                with open(output_path, 'wb') as f:
+                    f.seek(total_size - 1)
+                    f.write(b'\0')
+
+                active_downloads[download_id]["total"] = total_size
+                active_downloads[download_id]["downloaded"] = 0
+
+                # Use multi-connection download if server supports range requests
+                if supports_range and total_size > CHUNK_SIZE:
+                    logging.info(f"[ComfyUI-Downloader] Using {NUM_CONNECTIONS} connections for {download_id}")
+
+                    # Calculate chunk ranges
+                    chunk_size = total_size // NUM_CONNECTIONS
+                    tasks = []
+
+                    for i in range(NUM_CONNECTIONS):
+                        start = i * chunk_size
+                        end = start + chunk_size - 1 if i < NUM_CONNECTIONS - 1 else total_size - 1
+
+                        tasks.append(download_chunk_with_progress(
+                            session, url, start, end, output_path, i, download_id, total_size
+                        ))
+
+                    # Download all chunks in parallel
+                    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+                    # Check for errors
+                    for result in results:
+                        if isinstance(result, Exception):
+                            raise result
+
+                else:
+                    # Fallback to single connection download
+                    logging.info(f"[ComfyUI-Downloader] Using single connection for {download_id}")
+                    await download_single_connection(session, url, output_path, download_id, total_size)
 
             # Check if cancelled
             if download_control[download_id]["cancelled"]:
@@ -450,15 +489,22 @@ async def download_chunk_with_progress(session, url, start, end, output_path, ch
         raise
 
 
-async def download_single_connection(session, url, output_path, download_id, total_size):
-    """Fallback single connection download"""
-    downloaded_size = 0
+async def download_single_connection(session, url, output_path, download_id, total_size, resume_from=0):
+    """Fallback single connection download, with optional resume support"""
+    downloaded_size = resume_from
 
-    async with session.get(url) as response:
-        if response.status != 200:
+    headers = {}
+    if resume_from > 0:
+        headers['Range'] = f'bytes={resume_from}-'
+
+    async with session.get(url, headers=headers) as response:
+        if response.status not in [200, 206]:
             raise Exception(f"HTTP {response.status}")
 
-        with open(output_path, 'wb') as f:
+        mode = 'r+b' if resume_from > 0 else 'wb'
+        with open(output_path, mode) as f:
+            if resume_from > 0:
+                f.seek(resume_from)
             async for chunk in response.content.iter_chunked(CHUNK_SIZE):
                 # Check if paused
                 while download_control.get(download_id, {}).get("paused", False):
@@ -556,6 +602,39 @@ async def cancel_download(request):
 
     except Exception as e:
         logging.error(f"[ComfyUI-Downloader] Error cancelling download: {e}")
+        return web.json_response({"error": str(e)}, status=500)
+
+
+@PromptServer.instance.routes.post(f"/{API_PREFIX}/server_download/local_filesize")
+async def get_local_filesize(request):
+    """Get local file size to verify download completeness"""
+    try:
+        data = await request.json()
+        save_path = data.get("save_path", "").strip()
+        filename = data.get("filename", "").strip()
+
+        if not save_path or not filename:
+            return web.json_response({"error": "Missing save_path or filename"}, status=400)
+
+        mapped_folder = folder_paths.map_legacy(save_path)
+        if mapped_folder not in folder_paths.folder_names_and_paths:
+            return web.json_response({"success": True, "size": -1})
+
+        paths, _ = folder_paths.folder_names_and_paths[mapped_folder]
+        if not paths:
+            return web.json_response({"success": True, "size": -1})
+
+        # Search for the file in all configured paths
+        for path in paths:
+            file_path = os.path.join(path, filename)
+            resolved = os.path.realpath(file_path)
+            if os.path.isfile(resolved):
+                local_size = os.path.getsize(resolved)
+                return web.json_response({"success": True, "size": local_size})
+
+        return web.json_response({"success": True, "size": -1})
+    except Exception as e:
+        logging.error(f"[ComfyUI-Downloader] Error getting local filesize: {e}")
         return web.json_response({"error": str(e)}, status=500)
 
 
