@@ -6,6 +6,7 @@ Adds a Downloader button to ComfyUI interface with modal UI
 import os
 import logging
 import asyncio
+import aiohttp
 import folder_paths
 from aiohttp import web
 from server import PromptServer
@@ -556,6 +557,53 @@ async def cancel_download(request):
 
     except Exception as e:
         logging.error(f"[ComfyUI-Downloader] Error cancelling download: {e}")
+        return web.json_response({"error": str(e)}, status=500)
+
+
+@PromptServer.instance.routes.post(f"/{API_PREFIX}/server_download/filesize")
+async def get_filesize(request):
+    """Get file size from URL via HEAD request before downloading"""
+    try:
+        data = await request.json()
+        url = data.get("url", "").strip()
+
+        if not url:
+            return web.json_response({"error": "No URL provided"}, status=400)
+
+        total_size = 0
+        timeout = aiohttp.ClientTimeout(total=15)
+
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            # Try HEAD request first
+            try:
+                async with session.head(url, allow_redirects=True) as response:
+                    if response.status == 200:
+                        total_size = int(response.headers.get('content-length', 0))
+            except Exception as e:
+                logging.warning(f"[ComfyUI-Downloader] HEAD request failed for filesize: {e}")
+
+            # Fallback: GET with Range header
+            if total_size == 0:
+                try:
+                    headers = {'Range': 'bytes=0-0'}
+                    async with session.get(url, headers=headers, allow_redirects=True) as response:
+                        if response.status in [200, 206]:
+                            content_range = response.headers.get('content-range', '')
+                            if content_range:
+                                parts = content_range.split('/')
+                                if len(parts) == 2 and parts[1] != '*':
+                                    total_size = int(parts[1])
+                            if total_size == 0:
+                                total_size = int(response.headers.get('content-length', 0))
+                except Exception as e:
+                    logging.warning(f"[ComfyUI-Downloader] GET Range request failed for filesize: {e}")
+
+        return web.json_response({
+            "success": True,
+            "size": total_size
+        })
+    except Exception as e:
+        logging.error(f"[ComfyUI-Downloader] Error getting filesize: {e}")
         return web.json_response({"error": str(e)}, status=500)
 
 
