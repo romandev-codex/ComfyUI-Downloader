@@ -559,6 +559,39 @@ async def cancel_download(request):
         return web.json_response({"error": str(e)}, status=500)
 
 
+@PromptServer.instance.routes.post(f"/{API_PREFIX}/server_download/local_filesize")
+async def get_local_filesize(request):
+    """Get local file size to verify download completeness"""
+    try:
+        data = await request.json()
+        save_path = data.get("save_path", "").strip()
+        filename = data.get("filename", "").strip()
+
+        if not save_path or not filename:
+            return web.json_response({"error": "Missing save_path or filename"}, status=400)
+
+        mapped_folder = folder_paths.map_legacy(save_path)
+        if mapped_folder not in folder_paths.folder_names_and_paths:
+            return web.json_response({"success": True, "size": -1})
+
+        paths, _ = folder_paths.folder_names_and_paths[mapped_folder]
+        if not paths:
+            return web.json_response({"success": True, "size": -1})
+
+        # Search for the file in all configured paths
+        for path in paths:
+            file_path = os.path.join(path, filename)
+            resolved = os.path.realpath(file_path)
+            if os.path.isfile(resolved):
+                local_size = os.path.getsize(resolved)
+                return web.json_response({"success": True, "size": local_size})
+
+        return web.json_response({"success": True, "size": -1})
+    except Exception as e:
+        logging.error(f"[ComfyUI-Downloader] Error getting local filesize: {e}")
+        return web.json_response({"error": str(e)}, status=500)
+
+
 @PromptServer.instance.routes.get(f"/{API_PREFIX}/supported_extensions")
 async def get_supported_extensions(request):
     """Get supported model file extensions from folder_paths"""

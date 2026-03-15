@@ -133,6 +133,27 @@ export class DownloaderUI {
     }
 
     /**
+     * Fetch local file size for a given save_path and filename
+     */
+    async fetchLocalFileSize(savePath, filename) {
+        if (!savePath || !filename) return -1;
+        try {
+            const response = await api.fetchApi(`/${API_PREFIX}/server_download/local_filesize`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ save_path: savePath, filename })
+            });
+            if (!response.ok) return -1;
+            const data = await response.json();
+            if (data.success) return data.size;
+            return -1;
+        } catch (error) {
+            console.warn("[DownloaderUI] Error fetching local file size:", error);
+            return -1;
+        }
+    }
+
+    /**
      * Start a server download
      */
     async startServerDownload(url, savePath, filename, override = false) {
@@ -838,11 +859,33 @@ export class DownloaderUI {
             const modelIndex = parseInt(button.dataset.modelIndex);
             const model = this.modelsInWorkflow[modelIndex];
             
-            // Check if file already exists in ComfyUI
+            // Check if file already exists in ComfyUI and verify completeness
             const fileExists = await this.isFileDownloaded(model.directory || '', model.filenamePath);
             if (fileExists) {
-                button.textContent = '✓ Downloaded';
-                button.style.backgroundColor = '#4CAF50';
+                const sizeSpan = listContainer.querySelector(`.downloader-filesize[data-model-index="${modelIndex}"]`);
+                const url = model.url || '';
+
+                if (url && model.directory) {
+                    // Fetch remote and local sizes in parallel to verify completeness
+                    const [remoteSize, localSize] = await Promise.all([
+                        this.fetchFileSize(url),
+                        this.fetchLocalFileSize(model.directory, model.filenamePath)
+                    ]);
+
+                    if (remoteSize && localSize > 0 && localSize < remoteSize) {
+                        button.textContent = '⚠ Incomplete';
+                        button.style.backgroundColor = '#FF9800';
+                        button.title = `Local: ${this.formatFileSize(localSize)} / Remote: ${this.formatFileSize(remoteSize)}`;
+                        if (sizeSpan) sizeSpan.textContent = `${this.formatFileSize(localSize)} / ${this.formatFileSize(remoteSize)}`;
+                    } else {
+                        button.textContent = '✓ Downloaded';
+                        button.style.backgroundColor = '#4CAF50';
+                        if (sizeSpan && remoteSize) sizeSpan.textContent = this.formatFileSize(remoteSize) || '';
+                    }
+                } else {
+                    button.textContent = '✓ Downloaded';
+                    button.style.backgroundColor = '#4CAF50';
+                }
                 button.disabled = false;
             }
             
