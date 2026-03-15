@@ -133,6 +133,44 @@ export class DownloaderUI {
     }
 
     /**
+     * Format bytes to human-readable size
+     */
+    formatFileSize(bytes) {
+        if (!bytes || bytes === 0) return null;
+        const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        let i = 0;
+        let size = bytes;
+        while (size >= 1024 && i < units.length - 1) {
+            size /= 1024;
+            i++;
+        }
+        return `${size.toFixed(i > 0 ? 2 : 0)} ${units[i]}`;
+    }
+
+    /**
+     * Fetch file size from URL via HEAD request
+     */
+    async fetchFileSize(url) {
+        if (!url) return null;
+        try {
+            const response = await api.fetchApi(`/${API_PREFIX}/server_download/filesize`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ url })
+            });
+            if (!response.ok) return null;
+            const data = await response.json();
+            if (data.success && data.size > 0) {
+                return data.size;
+            }
+            return null;
+        } catch (error) {
+            console.warn("[DownloaderUI] Error fetching file size:", error);
+            return null;
+        }
+    }
+
+    /**
      * Start a server download
      */
     async startServerDownload(url, savePath, filename, override = false) {
@@ -435,7 +473,8 @@ export class DownloaderUI {
                                 placeholder="Filename (auto-detected)" 
                                 style="flex: 1; min-width: 200px; padding: 5px;"
                             />
-                            <button 
+                            <span id="downloader-free-filesize" style="font-size: 0.85em; color: #aaa; min-width: 80px; text-align: right;"></span>
+                            <button
                                 id="downloader-free-download-btn"
                                 style="padding: 6px 20px; cursor: pointer; background-color: #4CAF50; color: white; border: none; border-radius: 3px; font-weight: bold;"
                             >
@@ -466,10 +505,12 @@ export class DownloaderUI {
             this.scanWorkflowForModels();
         });
 
-        // Auto-extract filename from URL
+        // Auto-extract filename from URL and fetch file size
         const urlInput = modal.querySelector("#downloader-free-url");
         const filenameInput = modal.querySelector("#downloader-free-filename");
-        
+        const fileSizeSpan = modal.querySelector("#downloader-free-filesize");
+        let fileSizeTimer = null;
+
         urlInput.addEventListener("input", () => {
             const url = urlInput.value.trim();
             if (url) {
@@ -488,6 +529,18 @@ export class DownloaderUI {
                         filenameInput.value = decodeURIComponent(lastPart.split('?')[0]);
                     }
                 }
+
+                // Debounce file size fetch (500ms after user stops typing)
+                if (fileSizeTimer) clearTimeout(fileSizeTimer);
+                fileSizeSpan.textContent = '...';
+                fileSizeTimer = setTimeout(async () => {
+                    const size = await this.fetchFileSize(url);
+                    const formatted = this.formatFileSize(size);
+                    fileSizeSpan.textContent = formatted || '';
+                }, 500);
+            } else {
+                if (fileSizeTimer) clearTimeout(fileSizeTimer);
+                fileSizeSpan.textContent = '';
             }
         });
 
@@ -812,8 +865,13 @@ export class DownloaderUI {
                             data-model-index="${index}"
                             style="flex: 2; min-width: 300px; padding: 5px;"
                         />
-                        <button 
-                            class="downloader-download-btn" 
+                        <span
+                            class="downloader-filesize"
+                            data-model-index="${index}"
+                            style="font-size: 0.85em; color: #aaa; min-width: 80px; text-align: right;"
+                        ></span>
+                        <button
+                            class="downloader-download-btn"
                             data-model-index="${index}"
                             data-download-id=""
                             style="padding: 6px 20px; cursor: pointer; background-color: #4CAF50; color: white; border: none; border-radius: 3px;"
@@ -882,6 +940,39 @@ export class DownloaderUI {
                     button.dataset.downloadId = result.download_id;
                     // Now update the button appearance with the stored state
                     this.updateDownloadButton(result.download_id);
+                }
+            });
+        });
+
+        // Fetch file sizes for models that already have URLs, and listen for URL changes
+        const urlInputs = listContainer.querySelectorAll('.downloader-url-input');
+        urlInputs.forEach((input) => {
+            const modelIndex = input.dataset.modelIndex;
+            const sizeSpan = listContainer.querySelector(`.downloader-filesize[data-model-index="${modelIndex}"]`);
+            let sizeTimer = null;
+
+            // Fetch size if URL is already set
+            const existingUrl = input.value.trim();
+            if (existingUrl && sizeSpan) {
+                sizeSpan.textContent = '...';
+                this.fetchFileSize(existingUrl).then(size => {
+                    sizeSpan.textContent = this.formatFileSize(size) || '';
+                });
+            }
+
+            // Fetch size when URL changes
+            input.addEventListener("input", () => {
+                if (!sizeSpan) return;
+                const url = input.value.trim();
+                if (sizeTimer) clearTimeout(sizeTimer);
+                if (url) {
+                    sizeSpan.textContent = '...';
+                    sizeTimer = setTimeout(async () => {
+                        const size = await this.fetchFileSize(url);
+                        sizeSpan.textContent = this.formatFileSize(size) || '';
+                    }, 500);
+                } else {
+                    sizeSpan.textContent = '';
                 }
             });
         });
