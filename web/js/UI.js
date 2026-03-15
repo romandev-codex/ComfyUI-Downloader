@@ -57,6 +57,7 @@ export class DownloaderUI {
      * Update download button based on current state
      */
     updateDownloadButton(downloadId) {
+        if (!this.modal) return;
         const button = this.modal.querySelector(`[data-download-id="${downloadId}"]`);
         if (!button) return;
 
@@ -133,9 +134,30 @@ export class DownloaderUI {
     }
 
     /**
+     * Fetch local file size for a given save_path and filename
+     */
+    async fetchLocalFileSize(savePath, filename) {
+        if (!savePath || !filename) return -1;
+        try {
+            const response = await api.fetchApi(`/${API_PREFIX}/server_download/local_filesize`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ save_path: savePath, filename })
+            });
+            if (!response.ok) return -1;
+            const data = await response.json();
+            if (data.success) return data.size;
+            return -1;
+        } catch (error) {
+            console.warn("[DownloaderUI] Error fetching local file size:", error);
+            return -1;
+        }
+    }
+
+    /**
      * Start a server download
      */
-    async startServerDownload(url, savePath, filename, override = false) {
+    async startServerDownload(url, savePath, filename, override = false, resume = false) {
         if (!url || !savePath || !filename) {
             alert('Missing download information. Please provide URL and directory.');
             return;
@@ -151,7 +173,8 @@ export class DownloaderUI {
                     url,
                     save_path: savePath,
                     filename,
-                    override
+                    override,
+                    resume
                 })
             });
 
@@ -838,11 +861,34 @@ export class DownloaderUI {
             const modelIndex = parseInt(button.dataset.modelIndex);
             const model = this.modelsInWorkflow[modelIndex];
             
-            // Check if file already exists in ComfyUI
+            // Check if file already exists in ComfyUI and verify completeness
             const fileExists = await this.isFileDownloaded(model.directory || '', model.filenamePath);
             if (fileExists) {
-                button.textContent = '✓ Downloaded';
-                button.style.backgroundColor = '#4CAF50';
+                const sizeSpan = listContainer.querySelector(`.downloader-filesize[data-model-index="${modelIndex}"]`);
+                const url = model.url || '';
+
+                if (url && model.directory) {
+                    // Fetch remote and local sizes in parallel to verify completeness
+                    const [remoteSize, localSize] = await Promise.all([
+                        this.fetchFileSize(url),
+                        this.fetchLocalFileSize(model.directory, model.filenamePath)
+                    ]);
+
+                    if (remoteSize && localSize > 0 && localSize < remoteSize) {
+                        button.textContent = '⚠ Resume';
+                        button.style.backgroundColor = '#FF9800';
+                        button.dataset.action = 'resume';
+                        button.title = `Local: ${this.formatFileSize(localSize)} / Remote: ${this.formatFileSize(remoteSize)}`;
+                        if (sizeSpan) sizeSpan.textContent = `${this.formatFileSize(localSize)} / ${this.formatFileSize(remoteSize)}`;
+                    } else {
+                        button.textContent = '✓ Downloaded';
+                        button.style.backgroundColor = '#4CAF50';
+                        if (sizeSpan && remoteSize) sizeSpan.textContent = this.formatFileSize(remoteSize) || '';
+                    }
+                } else {
+                    button.textContent = '✓ Downloaded';
+                    button.style.backgroundColor = '#4CAF50';
+                }
                 button.disabled = false;
             }
             
@@ -874,8 +920,9 @@ export class DownloaderUI {
                     return;
                 }
                 
-                // Start download and get the real download_id from backend
-                const result = await this.startServerDownload(url, directory, model.filenamePath);
+                // Start download (or resume) and get the real download_id from backend
+                const isResume = action === 'resume';
+                const result = await this.startServerDownload(url, directory, model.filenamePath, false, isResume);
                 
                 // Update button's download_id with the one returned from backend
                 if (result && result.success && result.download_id) {
@@ -911,12 +958,20 @@ export class DownloaderUI {
     }
 
     async openModal() {
+        if (this.modal) {
+            // Re-show existing modal and refresh models
+            this.modal.style.display = "flex";
+            console.log("[DownloaderUI] Modal re-opened.");
+            this.scanWorkflowForModels();
+            return;
+        }
+
         // Create and append modal to DOM
         this.modal = this.createModal();
         document.body.appendChild(this.modal);
         this.modal.style.display = "flex";
         console.log("[DownloaderUI] Modal opened.");
-        
+
         // Populate folder dropdown in free download section
         const folderSelect = this.modal.querySelector("#downloader-free-folder");
         if (folderSelect) {
@@ -928,17 +983,15 @@ export class DownloaderUI {
                 folderSelect.appendChild(option);
             });
         }
-        
+
         // Automatically scan for models when opening
         this.scanWorkflowForModels();
     }
 
     closeModal() {
         if (this.modal) {
-            // Remove modal from DOM
-            this.modal.remove();
-            this.modal = null;
-            console.log("[DownloaderUI] Modal destroyed.");
+            this.modal.style.display = "none";
+            console.log("[DownloaderUI] Modal hidden.");
         }
     }
 }
