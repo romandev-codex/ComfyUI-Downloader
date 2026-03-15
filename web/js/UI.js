@@ -57,6 +57,7 @@ export class DownloaderUI {
      * Update download button based on current state
      */
     updateDownloadButton(downloadId) {
+        if (!this.modal) return;
         const button = this.modal.querySelector(`[data-download-id="${downloadId}"]`);
         if (!button) return;
 
@@ -957,12 +958,20 @@ export class DownloaderUI {
     }
 
     async openModal() {
+        if (this.modal) {
+            // Re-show existing modal and refresh models
+            this.modal.style.display = "flex";
+            console.log("[DownloaderUI] Modal re-opened.");
+            this.scanWorkflowForModels();
+            return;
+        }
+
         // Create and append modal to DOM
         this.modal = this.createModal();
         document.body.appendChild(this.modal);
         this.modal.style.display = "flex";
         console.log("[DownloaderUI] Modal opened.");
-        
+
         // Populate folder dropdown in free download section
         const folderSelect = this.modal.querySelector("#downloader-free-folder");
         if (folderSelect) {
@@ -974,17 +983,15 @@ export class DownloaderUI {
                 folderSelect.appendChild(option);
             });
         }
-        
+
         // Automatically scan for models when opening
         this.scanWorkflowForModels();
     }
 
     closeModal() {
         if (this.modal) {
-            // Remove modal from DOM
-            this.modal.remove();
-            this.modal = null;
-            console.log("[DownloaderUI] Modal destroyed.");
+            this.modal.style.display = "none";
+            console.log("[DownloaderUI] Modal hidden.");
         }
     }
 }
