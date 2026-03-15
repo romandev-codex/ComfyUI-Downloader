@@ -156,7 +156,7 @@ export class DownloaderUI {
     /**
      * Start a server download
      */
-    async startServerDownload(url, savePath, filename, override = false) {
+    async startServerDownload(url, savePath, filename, override = false, resume = false) {
         if (!url || !savePath || !filename) {
             alert('Missing download information. Please provide URL and directory.');
             return;
@@ -172,7 +172,8 @@ export class DownloaderUI {
                     url,
                     save_path: savePath,
                     filename,
-                    override
+                    override,
+                    resume
                 })
             });
 
@@ -873,8 +874,9 @@ export class DownloaderUI {
                     ]);
 
                     if (remoteSize && localSize > 0 && localSize < remoteSize) {
-                        button.textContent = '⚠ Incomplete';
+                        button.textContent = '⚠ Resume';
                         button.style.backgroundColor = '#FF9800';
+                        button.dataset.action = 'resume';
                         button.title = `Local: ${this.formatFileSize(localSize)} / Remote: ${this.formatFileSize(remoteSize)}`;
                         if (sizeSpan) sizeSpan.textContent = `${this.formatFileSize(localSize)} / ${this.formatFileSize(remoteSize)}`;
                     } else {
@@ -917,8 +919,9 @@ export class DownloaderUI {
                     return;
                 }
                 
-                // Start download and get the real download_id from backend
-                const result = await this.startServerDownload(url, directory, model.filenamePath);
+                // Start download (or resume) and get the real download_id from backend
+                const isResume = action === 'resume';
+                const result = await this.startServerDownload(url, directory, model.filenamePath, false, isResume);
                 
                 // Update button's download_id with the one returned from backend
                 if (result && result.success && result.download_id) {
