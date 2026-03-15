@@ -37,7 +37,7 @@ def get_filename_list_wrapper(folder_name):
         mapped_folder = folder_paths.map_legacy(folder_name)
         if mapped_folder in folder_paths.folder_names_and_paths:
             paths, _ = folder_paths.folder_names_and_paths[mapped_folder]
-            if paths and any("/models/" in path for path in paths):  # Check if paths list is not empty and contains /models/
+            if paths and any("/models/" in path.replace("\\", "/") for path in paths):  # Check if paths list is not empty and contains /models/
                 folder_entry = "__folder__path__" + folder_name
                 if not result:
                     result = [folder_entry]
@@ -101,7 +101,7 @@ async def start_download(request):
             )
 
         # Filter paths to only include those containing /models/
-        model_paths = [path for path in paths if "/models/" in path]
+        model_paths = [path for path in paths if "/models/" in path.replace("\\", "/")]
         if not model_paths:
             return web.json_response(
                 {"error": f"No valid model paths (containing /models/) configured for {save_path}"},
@@ -586,7 +586,7 @@ async def get_folder_names(request):
         # Only return folders that have valid paths (non-empty paths list)
         folder_names = []
         for folder_name, (paths, _) in folder_paths.folder_names_and_paths.items():
-            if paths and any("/models/" in path for path in paths):  # Check if paths list is not empty and contains /models/
+            if paths and any("/models/" in path.replace("\\", "/") for path in paths):  # Check if paths list is not empty and contains /models/
                 folder_names.append(folder_name)
         
         return web.json_response({
